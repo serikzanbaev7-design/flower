@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Для тебя</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: #06040a;
+      overflow: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: manipulation;
+    }
+    .hint {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: max(18px, env(safe-area-inset-bottom));
+      text-align: center;
+      font: 500 12px/1.4 system-ui, -apple-system, sans-serif;
+      color: rgba(255, 220, 236, 0.45);
+      pointer-events: none;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="hint">нажми, чтобы повторить</div>
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      try {
+        tg.ready();
+        tg.expand();
+        if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor("#06040a");
+        if (typeof tg.setHeaderColor === "function") tg.setHeaderColor("#06040a");
+      } catch (_) {}
+    }
+
+    const TEXT = "для тебя ";
+    const BG = [6, 4, 10];
+    const WHITE = [255, 255, 255];
+    const GOLD = [255, 208, 90];
+    const BLOOM = 4.5;
+    const HOLD = 4.0;
+    const DISSOLVE = 2.5;
+    const CYCLE = BLOOM + HOLD + DISSOLVE;
+
+    const LAYERS = [
+      [8, 1.60, 0.52, 0.12, -0.22, [214, 40, 112]],
+      [8, 1.32, 0.46, 0.42, -0.14, [236, 62, 135]],
+      [7, 1.05, 0.40, 0.72, -0.05, [250, 98, 160]],
+      [6, 0.80, 0.33, 1.02,  0.04, [255, 138, 186]],
+      [5, 0.56, 0.25, 1.28,  0.08, [255, 182, 212]]
+    ];
+
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+
+    let W = 0, H = 0, S = 0, DPR = 1;
+    let start = performance.now();
+
+    function resize() {
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      W = window.innerWidth || 390;
+      H = window.innerHeight || 844;
+      S = Math.min(W, H * 9 / 16);
+      canvas.width = Math.round(W * DPR);
+      canvas.height = Math.round(H * DPR);
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    }
+
+    function resetAnim() {
+      start = performance.now();
+    }
+
+    window.addEventListener("resize", resize);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) resetAnim();
+    });
+    canvas.addEventListener("pointerdown", resetAnim);
+    resize();
+
+    const clamp01 = x => x < 0 ? 0 : x > 1 ? 1 : x;
+    const smooth = t => {
+      const x = clamp01(t);
+      return x * x * (3 - 2 * x);
+    };
+    const mix = (a, b, t) => [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t)
+    ];
+    const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+    const noise = n => {
+      const x = Math.sin(n * 12.9898) * 43758.5453;
+      return x - Math.floor(x);
+    };
+
+    function project(p, yaw) {
+      let x = p[0], y = p[1], z = p[2];
+      let c = Math.cos(yaw), s = Math.sin(yaw);
+      const nx = x * c + z * s;
+      const nz1 = -x * s + z * c;
+      x = nx;
+      z = nz1;
+
+      c = Math.cos(0.92);
+      s = Math.sin(0.92);
+      const ny = y * c + z * s;
+      const nz2 = -y * s + z * c;
+      y = ny;
+      z = nz2;
+
+      const k = (S * 1.67) / (z + 6);
+      return [W * 0.5 + x * k, H * 0.5 - (y - 0.25) * k, z];
+    }
+
+    function frame(now) {
+      const elapsed = Math.max(0, (now - start) / 1000);
+      const t = elapsed % CYCLE;
+      const burst = smooth((t - BLOOM - HOLD) / DISSOLVE);
+      const pulse = (t >= BLOOM && t < BLOOM + HOLD)
+        ? 1 + 0.025 * Math.sin((t - BLOOM) * 2.4)
+        : 1;
+      const yaw = t * 0.22;
+
+      const items = [];
+      let seed = 1;
+
+      for (let li = 0; li < LAYERS.length; li++) {
+        const [count, length, width, elev, curl, color] = LAYERS[li];
+        const open = smooth((t / BLOOM - (4 - li) * 0.08) / 0.68);
+        const e = 1.5 + (elev - 1.5) * open;
+        const size = (0.35 + 0.65 * open) * pulse;
+
+        for (let i = 0; i < count; i++) {
+          const angle = (2 * Math.PI * i) / count + li * 0.39;
+          const ca = Math.cos(angle);
+          const sa = Math.sin(angle);
+
+          const at = (u, v) => {
+            const half = width * size * Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, 0.85))), 0.65);
+            const side = v * half;
+            const r = 0.08 + u * length * size * Math.cos(e);
+            const y = u * length * size * Math.sin(e) + curl * open * Math.pow(u, 3) + 0.35 * v * v * half;
+            return project([r * ca - side * sa, y, r * sa + side * ca], yaw);
+          };
+
+          const outline = [];
+          for (let k = 0; k <= 34; k++) outline.push(at(k / 34, -1));
+          for (let k = 34; k >= 0; k--) outline.push(at(k / 34, 1));
+
+          const rows = outline.map(q => [q, mix(color, WHITE, 0.26)]);
+          const vSteps = [-0.66, -0.33, 0, 0.33, 0.66];
+          for (let vi = 0; vi < vSteps.length; vi++) {
+            for (let k = 2; k < 11; k++) {
+              rows.push([at(k / 11.5, vSteps[vi]), mix(color, BG, 0.3)]);
+            }
+          }
+
+          const letters = rows.map(([q, col], n) => {
+            seed++;
+            return [
+              TEXT[n % TEXT.length],
+              q[0] + (noise(seed) * 2 - 1) * burst * S * 0.45,
+              q[1] + (noise(seed + 0.5) * 2.1 - 1.3) * burst * S * 0.45,
+              rgb(mix(col, BG, burst))
+            ];
+          });
+
+          let zSum = 0;
+          for (let q = 0; q < outline.length; q++) zSum += outline[q][2];
+
+          items.push({
+            depth: zSum / outline.length - li * 0.15,
+            poly: burst < 0.4 ? outline : null,
+            fill: rgb(mix(mix(BG, color, 0.42), BG, smooth(burst * 2.5))),
+            letters
+          });
+        }
+      }
+
+      const heart = [];
+      const bloomEase = smooth(t / BLOOM);
+      for (let i = 0; i < 70; i++) {
+        const a = i * 2.39996;
+        const r = 0.3 * Math.sqrt(i / 70) * (0.3 + 0.7 * bloomEase) * pulse;
+        const q = project([r * Math.cos(a), 0.45 - r * r, r * Math.sin(a)], yaw);
+        heart.push(["•", q[0], q[1] - burst * noise(i) * S * 0.5, rgb(mix(GOLD, BG, burst))]);
+      }
+      items.push({ depth: -0.9, poly: null, letters: heart });
+      items.sort((a, b) => b.depth - a.depth);
+
+      ctx.fillStyle = rgb(BG);
+      ctx.fillRect(0, 0, W, H);
+      ctx.font = `bold ${Math.max(10, Math.round(S / 38))}px monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.poly && it.poly.length > 2) {
+          ctx.fillStyle = it.fill;
+          ctx.beginPath();
+          ctx.moveTo(it.poly[0][0], it.poly[0][1]);
+          for (let p = 1; p < it.poly.length; p++) ctx.lineTo(it.poly[p][0], it.poly[p][1]);
+          ctx.closePath();
+          ctx.fill();
+        }
+        for (let l = 0; l < it.letters.length; l++) {
+          const [ch, x, y, col] = it.letters[l];
+          ctx.fillStyle = col;
+          ctx.fillText(ch, x, y);
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
